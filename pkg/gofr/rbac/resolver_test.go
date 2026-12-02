@@ -447,6 +447,75 @@ func TestGetEndpointForRequest_SlashConstraintDoesNotOutrankNarrowRule(t *testin
 	}
 }
 
+func TestGetEndpointForRequest_RegexConstraintSpecificity(t *testing.T) {
+	testCases := []struct {
+		name           string
+		constraint     string
+		path           string
+		protectedPath  string
+		expectedPath   string
+		expectedScore  int
+		expectedPublic bool
+	}{
+		{"negated dot admits slash", `[^.]+`, "/files/private/secret", "/files/{directory}/{name}",
+			"/files/{directory}/{name}", segCatchAll, false},
+		{"lazy one or more admits slash", `.+?`, "/files/private/secret", "/files/{directory}/{name}",
+			"/files/{directory}/{name}", segCatchAll, false},
+		{"lazy zero or more admits slash", `.*?`, "/files/private/secret", "/files/{directory}/{name}",
+			"/files/{directory}/{name}", segCatchAll, false},
+		{"non-whitespace admits slash", `\S+`, "/files/private/secret", "/files/{directory}/{name}",
+			"/files/{directory}/{name}", segCatchAll, false},
+		{"negated hyphen admits slash", `[^-]+`, "/files/private/secret", "/files/{directory}/{name}",
+			"/files/{directory}/{name}", segCatchAll, false},
+		{"digits stay single segment", `[0-9]+`, "/files/42", "/files/{name}",
+			"/files/{path:[0-9]+}", segConstrained, true},
+		{"letters stay single segment", `[a-z]+`, "/files/private", "/files/{name}",
+			"/files/{path:[a-z]+}", segConstrained, true},
+		{"slash-excluding class stays single segment", `[^/]+`, "/files/private", "/files/{name}",
+			"/files/{path:[^/]+}", segConstrained, true},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			publicPath := "/files/{path:" + tc.constraint + "}"
+			assert.Equal(t, []int{segLiteral, tc.expectedScore}, pathSpecificity(publicPath))
+
+			public := EndpointMapping{Path: publicPath, Methods: []string{"GET"}, Public: true}
+			protected := EndpointMapping{Path: tc.protectedPath, Methods: []string{"GET"},
+				RequiredPermissions: []string{"files:admin"}}
+
+			// Both rules must match the request for their relative ordering to matter.
+			require.True(t, newMatchContext(http.MethodGet, tc.path).matches(compilePattern(publicPath)))
+			require.True(t, newMatchContext(http.MethodGet, tc.path).matches(compilePattern(tc.protectedPath)))
+
+			for _, endpoints := range [][]EndpointMapping{{public, protected}, {protected, public}} {
+				config := newTestConfig(t, endpoints, nil)
+				req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, tc.path, http.NoBody)
+				endpoint, isPublic := getEndpointForRequest(req, config)
+
+				require.NotNil(t, endpoint)
+				assert.Equal(t, tc.expectedPath, endpoint.Path)
+				assert.Equal(t, tc.expectedPublic, isPublic)
+			}
+		})
+	}
+
+	t.Run("multi-variable segment with slash-admitting regex scores as catch-all", func(t *testing.T) {
+		for _, publicPath := range []string{"/files/{a:[0-9]+}-{b:[^.]+}", "/files/{a:[0-9]+}-{b:[a-z/]+}"} {
+			assert.Equal(t, []int{segLiteral, segCatchAll}, pathSpecificity(publicPath))
+			public := EndpointMapping{Path: publicPath, Methods: []string{"GET"}, Public: true}
+			protected := EndpointMapping{Path: "/files/{id}/secret", Methods: []string{"GET"},
+				RequiredPermissions: []string{"files:admin"}}
+			config := newTestConfig(t, []EndpointMapping{public, protected}, nil)
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/files/12-private/secret", http.NoBody)
+			endpoint, isPublic := getEndpointForRequest(req, config)
+			require.NotNil(t, endpoint)
+			assert.Equal(t, "/files/{id}/secret", endpoint.Path)
+			assert.False(t, isPublic)
+		}
+	})
+}
+
 func TestGetEndpointForRequest_LiteralPatternDoesNotBypassRegexConstraint(t *testing.T) {
 	// A request whose path literally equals a public pattern string must not bypass regex
 	// constraints by matching the exact fast path; it must fall through to the ordered scan.

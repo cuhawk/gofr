@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"github.com/gorilla/mux"
+
+	"gofr.dev/pkg/gofr/internal/pathregex"
 )
 
 // Segment specificity scores, compared segment by segment to order overlapping rules.
@@ -202,21 +204,35 @@ func splitPatternSegments(pattern string) []string {
 // catch-all would, so scoring it as a single-segment variable would let the loosest pattern in
 // the config outrank a narrower one it fully contains.
 //
-// Whether the constraint can *actually* produce a "/" is not decided here; a "/" appearing
-// anywhere in it is enough. Deciding it properly means parsing the regex, and the conservative
-// answer only ever moves a pattern down the ordering, which is the safe direction: it can lose
-// to a narrower rule, never shadow one.
+// Like the route checker, this uses a conservative regex check: a pattern that names "/" can
+// score as catch-all even if no matching string actually contains one.
 func isCatchAllVariable(segment string) bool {
-	inner := segment[1 : len(segment)-1]
+	depth := 0
+	start := -1
 
-	idx := strings.Index(inner, ":")
-	if idx < 0 {
-		return false
+	for i := 0; i < len(segment); i++ {
+		switch segment[i] {
+		case '{':
+			if depth == 0 {
+				start = i + 1
+			}
+			depth++
+		case '}':
+			if depth == 0 {
+				continue
+			}
+			depth--
+			if depth == 0 && start >= 0 {
+				inner := segment[start:i]
+				if idx := strings.Index(inner, ":"); idx >= 0 && pathregex.AdmitsSlash(inner[idx+1:]) {
+					return true
+				}
+				start = -1
+			}
+		}
 	}
 
-	constraint := strings.TrimSpace(inner[idx+1:])
-
-	return constraint == ".*" || constraint == ".+" || strings.Contains(constraint, "/")
+	return false
 }
 
 // compareSpecificity orders two segment score vectors, most specific first.

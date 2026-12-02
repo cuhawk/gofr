@@ -2,9 +2,9 @@ package rbaccheck
 
 import (
 	"regexp"
-	"regexp/syntax"
-	"slices"
 	"strings"
+
+	"gofr.dev/pkg/gofr/internal/pathregex"
 )
 
 // anyMethod stands for "every method", on a rule declared with "*" and on a route registered
@@ -29,7 +29,7 @@ type compiledConstraint struct {
 	// re is the constraint anchored to a whole segment, or nil when it does not compile.
 	re *regexp.Regexp
 
-	// spans is set when the constraint can match a "/". See admitsSlash.
+	// spans is set when the constraint can match a "/". See pathregex.AdmitsSlash.
 	spans bool
 }
 
@@ -182,49 +182,6 @@ func braceGroups(text string) [][2]int {
 	return groups
 }
 
-// admitsSlash reports whether the regexp pattern can match a string containing "/". It looks only
-// at which characters the pattern names, so it can answer "yes" for a pattern that never actually
-// produces one; that only makes the check stricter.
-func admitsSlash(pattern string) bool {
-	re, err := syntax.Parse(pattern, syntax.Perl)
-	if err != nil {
-		return false
-	}
-
-	return regexpAdmits(re, '/')
-}
-
-// regexpAdmits reports whether re names r anywhere: as a literal, in a character class, or through
-// a wildcard.
-func regexpAdmits(re *syntax.Regexp, r rune) bool {
-	if re.Op == syntax.OpAnyChar || re.Op == syntax.OpAnyCharNotNL {
-		return true
-	}
-
-	if re.Op == syntax.OpLiteral {
-		return slices.Contains(re.Rune, r)
-	}
-
-	if re.Op == syntax.OpCharClass {
-		// Rune holds the class as inclusive [lo, hi] pairs.
-		for i := 0; i+1 < len(re.Rune); i += 2 {
-			if re.Rune[i] <= r && r <= re.Rune[i+1] {
-				return true
-			}
-		}
-
-		return false
-	}
-
-	for _, sub := range re.Sub {
-		if regexpAdmits(sub, r) {
-			return true
-		}
-	}
-
-	return false
-}
-
 // compile returns constraint anchored to a whole segment, as mux applies it, and whether it can
 // match a "/".
 func (rc *routeChecker) compile(constraint string) compiledConstraint {
@@ -235,7 +192,7 @@ func (rc *routeChecker) compile(constraint string) compiledConstraint {
 	var compiled compiledConstraint
 
 	if re, err := regexp.Compile("^(?:" + constraint + ")$"); err == nil {
-		compiled = compiledConstraint{re: re, spans: admitsSlash(constraint)}
+		compiled = compiledConstraint{re: re, spans: pathregex.AdmitsSlash(constraint)}
 	}
 
 	rc.constraints[constraint] = compiled
